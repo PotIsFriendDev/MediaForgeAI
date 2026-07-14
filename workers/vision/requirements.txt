@@ -1,0 +1,6 @@
+torch>=2.0.0
+ultralytics>=8.0.0
+git+https://github.com/openai/CLIP.git
+pillow>=10.0.0
+easyocr>=1.7
+pytest>=7.0.0

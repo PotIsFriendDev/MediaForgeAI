@@ -26,10 +26,10 @@ user description ──► LLM ──► intent JSON ──► Zod validate ─�
 |---|---|
 | 0–7 | probe / filter compiler / 15 presets / exec / intent / retry / CLI |
 | 8 | letterbox + color-grade video presets, batch |
-| 9 | YOLO detection / CLIP style (requires Python) |
+| 9 | YOLO detection / CLIP style / **OCR text recognition** (requires Python) |
 | 10 | Highlight detection (volume envelope + keywords + scene changes) |
 | 11 | Audio AI engine (noise reduction + loudnorm) |
-| 12 | Agent orchestration (5 tools + Anthropic tool-calling loop) |
+| 12 | Agent orchestration (6 tools + Anthropic tool-calling loop) |
 | 13 | Realtime pipe, OBS Bridge (HTTP+WS), GPU detection+compile |
 | 14 | Web UI (upload/presets/progress/download/realtime/OBS) — built-in `serve` |
 
@@ -55,7 +55,7 @@ public/             # Web UI frontend (zh/en bilingual, realtime + OBS panels)
 
 - Node ≥ 20
 - ffmpeg / ffprobe ≥ 5.0 on PATH (or set `FFMPEG_PATH`)
-- **Python 3.10+** (Phase 9 vision only, optional)
+- **Python 3.10+** (Phase 9 vision only — YOLO/CLIP/OCR/Whisper, optional)
 
 ## Install
 
@@ -75,6 +75,7 @@ node dist/cli/main.js process in.wav --describe "underwater with light echo" --d
 node dist/cli/main.js vision check
 node dist/cli/main.js vision detect clip.mp4 --sample-rate 1 --conf 0.25
 node dist/cli/main.js vision style clip.mp4 --labels "cyberpunk,cinematic,retro"
+node dist/cli/main.js vision ocr clip.mp4 --sample-rate 0.5 --lang ch_sim,en
 node dist/cli/main.js highlights clip.wav --threshold 0.5
 node dist/cli/main.js agent "Make a cyberpunk trailer" --max-calls 15
 
@@ -120,8 +121,7 @@ The Web UI includes realtime features:
 
 ## Vision (optional)
 
-Phase 9 YOLO/CLIP/Whisper features require a Python environment. Copy the
-`workers/` directory from the original project and install:
+Phase 9 YOLO/CLIP/Whisper/OCR features require a Python environment. Install dependencies:
 
 ```bash
 pip install -r workers/vision/requirements.txt --break-system-packages

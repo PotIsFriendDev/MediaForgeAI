@@ -39,10 +39,10 @@ MediaForgeAI 是 [ffmpeg-toolchain](https://github.com/anomalyco/ffmpeg-toolchai
 |---|---|
 | 0–7 | 探测 / 滤镜编译器 / 15 个预设 / 执行 / 意图解析 / 重试 / CLI |
 | 8 | letterbox + color-grade 视频预设，批处理 |
-| 9 | YOLO 物体检测 / CLIP 风格分类（需 Python 环境） |
+| 9 | YOLO 物体检测 / CLIP 风格分类 / **OCR 文字识别**（需 Python 环境） |
 | 10 | 高光检测（音量包络 + 关键词 + 场景变化） |
 | 11 | 音频 AI 引擎（自动降噪 + loudnorm 响度匹配） |
-| 12 | Agent 编排（5 个工具 + Anthropic tool-calling 循环） |
+| 12 | Agent 编排（6 个工具 + Anthropic tool-calling 循环） |
 | 13 | Realtime pipe、OBS Bridge（HTTP+WS）、GPU 检测+编译 |
 | 14 | Web UI（上传/预设/参数/进度/下载/实时/OBS） — 内嵌 `serve` 子命令 |
 
@@ -68,7 +68,7 @@ public/             # Web UI 前端（中英双语，含实时预览 + OBS Bridg
 
 - Node ≥ 20
 - ffmpeg / ffprobe ≥ 5.0，且在 PATH 上（或设置 `FFMPEG_PATH`）
-- **Python 3.10+**（仅 Phase 9 vision 功能需要，非必需）
+- **Python 3.10+**（仅 Phase 9 vision 功能需要 — YOLO/CLIP/OCR/Whisper，非必需）
 
 ## 安装
 
@@ -99,6 +99,7 @@ node dist/cli/main.js process in.wav --describe "水下人声 + 轻回声" --dry
 node dist/cli/main.js vision check
 node dist/cli/main.js vision detect clip.mp4 --sample-rate 1 --conf 0.25
 node dist/cli/main.js vision style clip.mp4 --labels "cyberpunk,cinematic,retro"
+node dist/cli/main.js vision ocr clip.mp4 --sample-rate 0.5 --lang ch_sim,en
 
 # 高光检测
 node dist/cli/main.js highlights clip.wav --threshold 0.5
@@ -150,8 +151,7 @@ node dist/cli/main.js serve --port 3000
 
 ## Vision 功能（可选）
 
-Phase 9 的 YOLO/CLIP/Whisper 功能需要 Python 环境。如果你需要这些功能，
-可以从原始项目复制 `workers/` 目录并安装依赖：
+Phase 9 的 YOLO/CLIP/Whisper/OCR 功能需要 Python 环境。安装依赖：
 
 ```bash
 pip install -r workers/vision/requirements.txt --break-system-packages

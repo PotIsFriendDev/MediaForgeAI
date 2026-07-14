@@ -4,7 +4,7 @@ import { compileFilterGraph } from '../filters/index.js';
 import { runFfmpeg } from '../exec/index.js';
 import { detectHighlights } from '../editor/index.js';
 import { runVisionWorker, checkPythonEnvironment } from '../vision/index.js';
-import { DetectResultSchema, StyleResultSchema } from '../vision/types.js';
+import { DetectResultSchema, StyleResultSchema, OcrResultSchema } from '../vision/types.js';
 // ── Probe Tool ──────────────────────────────────────────────
 export const probeTool = {
     name: 'probe',
@@ -154,6 +154,41 @@ export const visionStyleTool = {
         }
     },
 };
+// ── Vision OCR Tool ─────────────────────────────────────────
+export const visionOcrTool = {
+    name: 'vision_ocr',
+    description: 'Run EasyOCR text recognition on a video file. Returns per-frame detected text with bounding boxes and confidence.',
+    inputSchema: {
+        type: 'object',
+        properties: {
+            file: { type: 'string', description: 'Video file path' },
+            sampleRate: { type: 'number', description: 'Frames per second to sample (default: 1)' },
+            lang: { type: 'string', description: 'Comma-separated language codes (default: en). For Chinese: ch_sim,ch_tra' },
+        },
+        required: ['file'],
+    },
+    async execute(args) {
+        const file = String(args.file ?? '');
+        if (!file)
+            return { success: false, output: 'Missing "file" argument' };
+        const issues = checkPythonEnvironment();
+        if (issues.length > 0) {
+            return { success: false, output: `Vision worker not ready: ${issues.join('; ')}` };
+        }
+        try {
+            const sampleRate = args.sampleRate ? Number(args.sampleRate) : 1;
+            const lang = String(args.lang ?? 'en');
+            const result = await runVisionWorker('ocr.py', [
+                file, '--sample-rate', String(sampleRate), '--lang', lang,
+            ], { timeoutMs: 300000 });
+            OcrResultSchema.parse(result.data);
+            return { success: true, output: JSON.stringify(result.data, null, 2), data: result.data };
+        }
+        catch (e) {
+            return { success: false, output: `Vision OCR failed: ${e.message}` };
+        }
+    },
+};
 // ── Highlight Detect Tool ───────────────────────────────────
 export const highlightDetectTool = {
     name: 'detect_highlights',
@@ -203,6 +238,7 @@ export const allTools = [
     applyPresetTool,
     visionDetectTool,
     visionStyleTool,
+    visionOcrTool,
     highlightDetectTool,
 ];
 //# sourceMappingURL=tool.js.map

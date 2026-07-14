@@ -25,19 +25,17 @@ const LANG = {
     taskTimeout: '超时',
     taskCancelled: '已取消',
     downloadBtn: '下载结果',
-    sectionRealtime: '实时预览',
-    rtPresetLabel: '预设',
-    rtSampleLabel: '采样率',
-    rtStartBtn: '开始预览',
-    rtStopBtn: '停止',
-    sectionObs: 'OBS 桥接',
-    obsPresetLabel: '预设',
-    obsSetPreset: '设置预设',
-    obsClearPreset: '清除预设',
+    sectionVision: '视觉 OCR',
+    visionHint: '从视频帧中提取文字',
+    visionSrLabel: '采样率 (帧/秒)',
+    visionLangLabel: '语言',
+    visionOcrBtn: '运行 OCR',
+    visionLoading: 'OCR 运行中...',
     clarityPrefix: '请补充说明',
     noFile: '请先上传文件',
     uploading: '上传中...',
     statusRunning: '运行中',
+    // probe table
     format: '格式',
     duration: '时长',
     fileSize: '文件大小',
@@ -70,15 +68,12 @@ const LANG = {
     taskTimeout: 'Timeout',
     taskCancelled: 'Cancelled',
     downloadBtn: 'Download Result',
-    sectionRealtime: 'Realtime Preview',
-    rtPresetLabel: 'Preset',
-    rtSampleLabel: 'Sample Rate',
-    rtStartBtn: 'Start Preview',
-    rtStopBtn: 'Stop',
-    sectionObs: 'OBS Bridge',
-    obsPresetLabel: 'Preset',
-    obsSetPreset: 'Set Preset',
-    obsClearPreset: 'Clear Preset',
+    sectionVision: 'Vision OCR',
+    visionHint: 'Extract text from video frames',
+    visionSrLabel: 'Sample Rate (fps)',
+    visionLangLabel: 'Language',
+    visionOcrBtn: 'Run OCR',
+    visionLoading: 'Running OCR...',
     clarityPrefix: 'Please clarify:',
     noFile: 'Please upload a file first',
     uploading: 'Uploading...',
@@ -116,15 +111,11 @@ function setLang(lang) {
   document.getElementById('preset-label').textContent = t('presetLabel');
   document.getElementById('apply-btn').textContent = t('applyBtn');
   document.getElementById('section-task').textContent = t('sectionTask');
-  document.getElementById('section-realtime').textContent = t('sectionRealtime');
-  document.getElementById('rt-preset-label').textContent = t('rtPresetLabel');
-  document.getElementById('rt-sample-label').textContent = t('rtSampleLabel');
-  document.getElementById('rt-start-btn').textContent = t('rtStartBtn');
-  document.getElementById('rt-stop-btn').textContent = t('rtStopBtn');
-  document.getElementById('section-obs').textContent = t('sectionObs');
-  document.getElementById('obs-preset-label').textContent = t('obsPresetLabel');
-  document.getElementById('obs-preset-btn').textContent = t('obsSetPreset');
-  document.getElementById('obs-preset-stop').textContent = t('obsClearPreset');
+  document.getElementById('section-vision').textContent = t('sectionVision');
+  document.getElementById('vision-hint').textContent = t('visionHint');
+  document.getElementById('vision-sr-label').textContent = t('visionSrLabel');
+  document.getElementById('vision-lang-label').textContent = t('visionLangLabel');
+  document.getElementById('vision-ocr-btn').textContent = t('visionOcrBtn');
 }
 
 function getLang() { return _currentLang; }

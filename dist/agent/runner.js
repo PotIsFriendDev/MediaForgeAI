@@ -5,7 +5,8 @@ const SYSTEM_PROMPT = `You are a media processing agent with access to the follo
 2. **apply_preset** — Apply a registered effect preset to a media file.
 3. **vision_detect** — Run YOLO object detection on a video.
 4. **vision_style** — Run CLIP style classification on a video.
-5. **detect_highlights** — Find highlight segments in a video by combining volume, keywords, and scene changes.
+5. **vision_ocr** — Run OCR text recognition on a video, returns per-frame detected text.
+6. **detect_highlights** — Find highlight segments in a video by combining volume, keywords, and scene changes.
 
 Available presets: echo, lofi_degrade, underwater, adpcm, delogo, letterbox, color_grade, noise_reduction, loudnorm
 

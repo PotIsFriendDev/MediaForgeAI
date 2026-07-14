@@ -14,7 +14,11 @@ import { registerPresetsRoute } from './routes/presets.js';
 import { registerApplyRoute } from './routes/apply.js';
 import { registerTaskRoute } from './routes/task.js';
 import { registerDownloadRoute } from './routes/download.js';
-import { registerObsBridgeRoutes, detectGpu, createRealtimePipe, setActivePreset, getActiveFilter, getPresetByName, applyPreset, compileFilterGraph, resolveTools } from '../realtime/index.js';
+import { registerVisionRoutes } from './routes/vision.js';
+import { registerObsBridgeRoutes, detectGpu, createRealtimePipe, setActivePreset, getActiveFilter } from '../realtime/index.js';
+import { getPresetByName, applyPreset } from '../presets/index.js';
+import { compileFilterGraph } from '../filters/index.js';
+import { resolveTools } from '../config.js';
 import { spawn } from 'node:child_process';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export async function startServer(port = 3000) {
@@ -38,6 +42,7 @@ export async function startServer(port = 3000) {
     registerApplyRoute(app, fm, tq);
     registerTaskRoute(app, tq);
     registerDownloadRoute(app, fm, tq);
+    registerVisionRoutes(app, fm);
     // ── Realtime endpoints ──────────────────────────────────
     const ffmpegPath = resolveTools().ffmpeg;
     app.get('/api/realtime/gpu-info', async (_req, reply) => {
@@ -56,124 +61,92 @@ export async function startServer(port = 3000) {
         }
         const params = {};
         for (const [k, v] of Object.entries(query)) {
-            if (k === 'preset') continue;
+            if (k === 'preset')
+                continue;
             const num = Number(v);
-            params[k] = Number.isFinite(num) ? num : v;
+            params[k] = isNaN(num) ? v : num;
         }
-        const graph = applyPreset(spec, { input: '0:a', params });
-        const compiled = compileFilterGraph(graph, spec.paramSchemas());
-        const chunks = [];
-        req.raw.on('data', (chunk) => chunks.push(chunk));
-        await new Promise((resolve) => req.raw.on('end', resolve));
-        const inputPcm = Buffer.concat(chunks);
-        if (inputPcm.length < 4) {
-            return reply.status(400).send({ error: 'No PCM data received' });
+        try {
+            const graph = applyPreset(spec, { input: '0:a', params });
+            const compiled = compileFilterGraph(graph, spec.paramSchemas());
+            return reply.send({ filterComplex: compiled.filterComplex, outputLabels: compiled.outputLabels });
         }
-        const args = [
-            '-y',
-            '-f', 'f32le', '-ar', '48000', '-ac', '2',
-            '-i', 'pipe:0',
-            '-filter_complex', compiled.filterComplex,
-            '-map', `[${compiled.outputLabels['out']}]`,
-            '-f', 'f32le',
-            'pipe:1',
-        ];
-        const child = spawn(ffmpegPath, args, { stdio: ['pipe', 'pipe', 'pipe'] });
-        const outChunks = [];
-        child.stdout?.on('data', (chunk) => outChunks.push(chunk));
-        let stderr = '';
-        child.stderr?.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
-        child.stdin.write(inputPcm);
-        child.stdin.end();
-        const code = await new Promise((resolve) => { child.on('close', resolve); });
-        if (code !== 0) {
-            return reply.status(500).send({ error: `ffmpeg exited ${code}: ${stderr.slice(-200)}` });
+        catch (e) {
+            return reply.status(400).send({ error: e.message });
         }
-        const outputPcm = Buffer.concat(outChunks);
-        return reply.type('application/octet-stream').send(outputPcm);
     });
-    // WebSocket streaming endpoint
-    app.register(async function (fastify) {
-        fastify.get('/ws/realtime/stream', { websocket: true }, (socket, _req) => {
-            let pipe = null;
-            let presetName = '';
-            let params = {};
-            function ensurePipe() {
-                if (pipe) return true;
-                if (!presetName) {
-                    socket.send(JSON.stringify({ type: 'error', message: 'No preset set. Send set_preset first.' }));
-                    return false;
+    app.post('/api/realtime/set-preset', async (req, reply) => {
+        const { preset, params } = req.body || {};
+        if (!preset)
+            return reply.status(400).send({ error: 'Missing preset' });
+        try {
+            const result = setActivePreset(preset, params || {});
+            return reply.send({ preset: result.preset, params: result.params, filterComplex: result.compiled.filterComplex });
+        }
+        catch (e) {
+            return reply.status(400).send({ error: e.message });
+        }
+    });
+    app.get('/api/realtime/active-filter', async (_req, reply) => {
+        const af = getActiveFilter();
+        if (!af)
+            return reply.send({ active: false });
+        return reply.send({ active: true, preset: af.preset, params: af.params });
+    });
+    app.get('/ws/realtime/stream', { websocket: true }, (socket, _req) => {
+        const af = getActiveFilter();
+        if (!af) {
+            socket.close(4000, 'No active filter set');
+            return;
+        }
+        let pipe = null;
+        let closed = false;
+        socket.on('message', async (data) => {
+            if (data instanceof Buffer && data.length > 0) {
+                if (!pipe) {
+                    try {
+                        pipe = createRealtimePipe({
+                            filter: af.compiled,
+                            outputLabel: 'out',
+                            inputFormat: { codec: 'f32le', sampleRate: 48000, channels: 2 },
+                            outputFormat: { codec: 'f32le', sampleRate: 48000, channels: 2 },
+                            ffmpegPath,
+                        });
+                        pipe.on('data', (chunk) => { if (!closed)
+                            socket.send(chunk); });
+                        pipe.on('error', (err) => { if (!closed)
+                            socket.send(JSON.stringify({ error: err.message })); });
+                    }
+                    catch (e) {
+                        if (!closed)
+                            socket.send(JSON.stringify({ error: e.message }));
+                        return;
+                    }
                 }
                 try {
-                    setActivePreset(presetName, params);
-                    const af = getActiveFilter();
-                    if (!af) { socket.send(JSON.stringify({ type: 'error', message: 'Failed to set preset' })); return false; }
-                    pipe = createRealtimePipe({
-                        filter: af.compiled,
-                        outputLabel: 'out',
-                        inputFormat: { codec: 'f32le', sampleRate: 48000, channels: 2 },
-                        outputFormat: { codec: 'f32le', sampleRate: 48000, channels: 2 },
-                        ffmpegPath,
-                    });
-                    pipe.process.stdout?.on('data', (chunk) => {
-                        try { socket.send(chunk); } catch { }
-                    });
-                    socket.send(JSON.stringify({ type: 'stream_started', preset: presetName }));
-                    return true;
+                    pipe.write(data);
                 }
                 catch (e) {
-                    socket.send(JSON.stringify({ type: 'error', message: e.message }));
-                    return false;
+                    if (!closed)
+                        socket.send(JSON.stringify({ error: e.message }));
                 }
             }
-            socket.on('message', (raw) => {
-                let isJson = false;
-                let msg = null;
-                try { msg = JSON.parse(raw.toString()); isJson = true; }
-                catch { }
-                if (isJson && msg) {
-                    if (msg.type === 'set_preset') {
-                        presetName = String(msg.preset ?? '');
-                        params = (msg.params ?? {});
-                        if (pipe) { pipe.kill(); pipe = null; }
-                        socket.send(JSON.stringify({ type: 'preset_set', preset: presetName }));
-                        return;
-                    }
-                    if (msg.type === 'start') {
-                        if (pipe) { pipe.kill(); pipe = null; }
-                        ensurePipe();
-                        return;
-                    }
-                    if (msg.type === 'stop') {
-                        if (pipe) { pipe.kill(); pipe = null; }
-                        socket.send(JSON.stringify({ type: 'stream_stopped' }));
-                        return;
-                    }
-                    if (msg.type === 'ping') {
-                        socket.send(JSON.stringify({ type: 'pong' }));
-                        return;
-                    }
-                    socket.send(JSON.stringify({ type: 'error', message: `Unknown command: ${msg.type}` }));
-                    return;
-                }
-                if (!ensurePipe()) return;
+        });
+        socket.on('close', () => {
+            closed = true;
+            if (pipe) {
                 try {
-                    pipe.process.stdin?.write(raw instanceof Buffer ? raw : Buffer.from(raw));
+                    pipe.end();
                 }
-                catch (writeErr) {
-                    socket.send(JSON.stringify({ type: 'error', message: writeErr.message }));
-                }
-            });
-            socket.on('close', () => {
-                if (pipe) { pipe.kill(); pipe = null; }
-            });
+                catch { /* ignore */ }
+            }
         });
     });
-    // OBS Bridge routes embedded
+    // ── OBS Bridge ──────────────────────────────────────────
     registerObsBridgeRoutes(app, { ffmpegPath });
     try {
         await app.listen({ port, host: '0.0.0.0' });
-        console.log(`  MediaForgeAI running at http://localhost:${port}`);
+        console.log(`  ffmpeg-web-ui running at http://localhost:${port}`);
     }
     catch (e) {
         console.error('Failed to start server:', e);

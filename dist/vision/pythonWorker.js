@@ -41,6 +41,12 @@ export function checkPythonEnvironment(pythonPath) {
     catch {
         issues.push('style.py not found in workers/vision/');
     }
+    try {
+        accessSync(scriptPath('ocr.py'), constants.R_OK);
+    }
+    catch {
+        issues.push('ocr.py not found in workers/vision/');
+    }
     return issues;
 }
 export async function runVisionWorker(scriptName, args, opts) {

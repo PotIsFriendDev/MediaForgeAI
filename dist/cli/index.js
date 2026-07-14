@@ -1,10 +1,10 @@
-// MediaForgeAI — AI-powered media processing toolkit (CLI + Web UI).
+// CLI for the FFmpeg AI toolchain.
 //
 // Subcommands:
-//   mediaforgeai process <input> --describe "..." [--dry-run] [--output out.mp4]
-//   mediaforgeai probe <input>
-//   mediaforgeai preset list
-//   mediaforgeai preset apply <name> --input in --output out [--param k=v ...]
+//   toolchain process <input> --describe "..." [--dry-run] [--output out.mp4]
+//   toolchain probe <input>
+//   toolchain preset list
+//   toolchain preset apply <name> --input in --output out [--param k=v ...]
 //
 // We don't ship a LLM client by default — the `process` command expects
 // the LLM adapter to be injected. For local use without a real LLM, the
@@ -17,7 +17,7 @@ import { IntentService, MockLlmAdapter } from '../intent/index.js';
 import { runBatchPreset } from '../batch.js';
 import { ToolchainError } from '../errors.js';
 import { runVisionWorker, checkPythonEnvironment } from '../vision/index.js';
-import { DetectResultSchema, StyleResultSchema } from '../vision/types.js';
+import { DetectResultSchema, StyleResultSchema, OcrResultSchema } from '../vision/types.js';
 import { detectHighlights } from '../editor/index.js';
 import { runAgent, allTools } from '../agent/index.js';
 const defaultIo = {
@@ -289,7 +289,25 @@ async function cmdVision(args, io) {
         io.stdout(JSON.stringify(result.data, null, 2) + '\n');
         return;
     }
-    throw new ToolchainError('USAGE', 'vision <check|detect|style> ...');
+    if (sub === 'ocr') {
+        const input = args.positional[1];
+        if (!input)
+            throw new ToolchainError('USAGE', 'vision ocr <input> [--sample-rate N] [--lang en,ch_sim]');
+        const ignore = checkPythonEnvironment();
+        if (ignore.length) {
+            io.stderr('Python environment issues:\n');
+            for (const i of ignore)
+                io.stderr(`  ! ${i}\n`);
+            return;
+        }
+        const sampleRate = typeof args.flags['sample-rate'] === 'string' ? Number(args.flags['sample-rate']) : 1;
+        const lang = typeof args.flags['lang'] === 'string' ? args.flags['lang'] : 'en';
+        const result = await runVisionWorker('ocr.py', [input, '--sample-rate', String(sampleRate), '--lang', lang], { timeoutMs: 300000 });
+        OcrResultSchema.parse(result.data);
+        io.stdout(JSON.stringify(result.data, null, 2) + '\n');
+        return;
+    }
+    throw new ToolchainError('USAGE', 'vision <check|detect|style|ocr> ...');
 }
 // ── Highlights Command (Phase 10) ─────────────────────────
 async function cmdHighlights(args, io) {
@@ -334,6 +352,7 @@ Usage:
   mediaforgeai vision check
   mediaforgeai vision detect <input> [--sample-rate N] [--conf N]
   mediaforgeai vision style <input> --labels "cat,dog,..."
+  mediaforgeai vision ocr <input> [--sample-rate N] [--lang en,ch_sim]
   mediaforgeai highlights <audio-file> [--threshold N] [--transcribe JSON] [--detect JSON]
   mediaforgeai agent <prompt text>
   mediaforgeai realtime preset <name> [--param k=v ...] [--gpu <backend>]

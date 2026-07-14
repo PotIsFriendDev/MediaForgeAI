@@ -5,6 +5,16 @@ let presetsData = [];
 let pollTimer = null;
 let confirmedIntent = null;
 
+// Vision DOM refs
+const visionSection = document.getElementById('vision-section');
+const visionSampleRate = document.getElementById('vision-sample-rate');
+const visionLang = document.getElementById('vision-lang');
+const visionOcrBtn = document.getElementById('vision-ocr-btn');
+const visionLoading = document.getElementById('vision-loading');
+const visionStatus = document.getElementById('vision-status');
+const visionResult = document.getElementById('vision-result');
+const visionError = document.getElementById('vision-error');
+
 // DOM refs
 const dropZone = document.getElementById('drop-zone');
 const fileInput = document.getElementById('file-input');
@@ -78,6 +88,7 @@ async function handleFile(file) {
     uploadProgress.hidden = true;
     nlSection.hidden = false;
     presetSection.hidden = false;
+    visionSection.hidden = false;
     nlParseBtn.disabled = false;
   } catch (e) {
     showUploadError(e.message);
@@ -240,6 +251,7 @@ intentExecuteBtn.addEventListener('click', async () => {
   const effects = confirmedIntent.intent?.effects;
   if (!effects || effects.length === 0) return;
 
+  // Take the first effect and apply it
   const effect = effects[0];
   intentSection.hidden = true;
   startTask(effect.type, effect.params || {});
@@ -355,395 +367,6 @@ applyBtn.addEventListener('click', async () => {
   startTask(presetName, params);
 });
 
-// ── Realtime Preview ──────────────────────────────────────
-
-const rtSection = document.getElementById('realtime-section');
-const gpuInfo = document.getElementById('gpu-info');
-const gpuBackends = document.getElementById('gpu-backends');
-const rtPreset = document.getElementById('rt-preset');
-const rtParams = document.getElementById('rt-params');
-const rtSampleRate = document.getElementById('rt-sample-rate');
-const rtStartBtn = document.getElementById('rt-start-btn');
-const rtStopBtn = document.getElementById('rt-stop-btn');
-const rtStatus = document.getElementById('rt-status');
-const rtError = document.getElementById('rt-error');
-
-let rtStream = null;
-
-async function loadRealtimePresets() {
-  try {
-    const resp = await fetch('/api/presets');
-    const data = await resp.json();
-    const audioPresets = (data.presets || []).filter(p => p.domain === 'audio');
-    rtPreset.innerHTML = '<option value="">-- Select audio preset --</option>';
-    for (const p of audioPresets) {
-      const opt = document.createElement('option');
-      opt.value = p.name;
-      opt.textContent = p.name;
-      rtPreset.appendChild(opt);
-    }
-  } catch (e) {
-    console.error('Failed to load realtime presets:', e);
-  }
-}
-
-async function loadGpuInfo() {
-  try {
-    const resp = await fetch('/api/realtime/gpu-info');
-    const info = await resp.json();
-    const backends = info.backends || {};
-    const entries = Object.entries(backends);
-    if (entries.length === 0) return;
-    let html = '';
-    for (const [name, b] of entries) {
-      const avail = b.available;
-      html += `<div class="gpu-backend ${avail ? 'gpu-avail' : 'gpu-unavail'}">
-        <div class="gpu-backend-name">${name}</div>
-        <div class="gpu-backend-status">${avail ? 'Available' : 'Not available'}</div>
-      </div>`;
-    }
-    gpuBackends.innerHTML = html;
-    gpuInfo.hidden = false;
-  } catch (e) {
-    console.error('GPU info fetch failed:', e);
-  }
-}
-
-rtPreset.addEventListener('change', () => {
-  const name = rtPreset.value;
-  rtParams.innerHTML = '';
-  if (!name) { rtStartBtn.disabled = true; return; }
-  rtStartBtn.disabled = false;
-  const preset = presetsData.find(p => p.name === name);
-  if (!preset) return;
-  const entries = Object.entries(preset.params || {});
-  if (entries.length === 0) {
-    rtParams.innerHTML = '<p class="text-muted" style="font-size:0.85rem">No parameters.</p>';
-    return;
-  }
-  for (const [key, schema] of entries) {
-    const displayKey = key.includes('.') ? key.split('.').pop() : key;
-    const isRange = schema.min !== undefined && schema.max !== undefined;
-    const hasEnum = schema.enum && schema.enum.length > 0;
-    const defaultValue = schema.default ?? (isRange ? schema.min : '');
-    const field = document.createElement('div');
-    field.className = 'param-field';
-    const label = document.createElement('label');
-    label.textContent = displayKey;
-    field.appendChild(label);
-    if (hasEnum) {
-      const select = document.createElement('select');
-      select.name = key;
-      for (const opt of schema.enum) {
-        const o = document.createElement('option');
-        o.value = String(opt);
-        o.textContent = String(opt);
-        if (opt === defaultValue) o.selected = true;
-        select.appendChild(o);
-      }
-      field.appendChild(select);
-    } else if (isRange) {
-      const range = document.createElement('input');
-      range.type = 'range';
-      range.name = key;
-      range.min = String(schema.min);
-      range.max = String(schema.max);
-      range.step = schema.integer ? '1' : '0.01';
-      range.value = String(defaultValue);
-      const valueDisplay = document.createElement('span');
-      valueDisplay.className = 'param-value';
-      valueDisplay.textContent = range.value;
-      range.addEventListener('input', () => { valueDisplay.textContent = range.value; });
-      field.appendChild(range);
-      field.appendChild(valueDisplay);
-    } else {
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.name = key;
-      input.step = '0.01';
-      input.value = String(defaultValue);
-      if (schema.min !== undefined) input.min = String(schema.min);
-      if (schema.max !== undefined) input.max = String(schema.max);
-      field.appendChild(input);
-    }
-    rtParams.appendChild(field);
-  }
-});
-
-rtStartBtn.addEventListener('click', async () => {
-  const presetName = rtPreset.value;
-  if (!presetName) return;
-  rtError.hidden = true;
-  rtStatus.textContent = 'Requesting microphone...';
-  rtStartBtn.hidden = true;
-  rtStopBtn.hidden = false;
-
-  try {
-    rtStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const sampleRate = parseInt(rtSampleRate.value);
-
-    const audioCtx = new AudioContext({ sampleRate });
-    const source = audioCtx.createMediaStreamSource(rtStream);
-
-    const recorder = new MediaRecorder(rtStream, { mimeType: 'audio/webm;codecs=opus' });
-    const chunks = [];
-
-    recorder.ondataavailable = (e) => {
-      if (e.data.size > 0) chunks.push(e.data);
-    };
-
-    recorder.onstop = async () => {
-      const blob = new Blob(chunks, { type: 'audio/webm;codecs=opus' });
-      const arrayBuf = await blob.arrayBuffer();
-      const audioBuf = await audioCtx.decodeAudioData(arrayBuf);
-      const numChannels = audioBuf.numberOfChannels;
-      const numFrames = audioBuf.length;
-      const interleaved = new Float32Array(numFrames * numChannels);
-      for (let ch = 0; ch < numChannels; ch++) {
-        const chData = audioBuf.getChannelData(ch);
-        for (let i = 0; i < numFrames; i++) {
-          interleaved[i * numChannels + ch] = chData[i];
-        }
-      }
-
-      rtStatus.textContent = 'Processing...';
-      const params = collectRtParams();
-      const qs = new URLSearchParams();
-      qs.set('preset', presetName);
-      for (const [k, v] of Object.entries(params)) {
-        qs.set(k, String(v));
-      }
-
-      const resp = await fetch(`/api/realtime/filter?${qs.toString()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: interleaved.buffer,
-      });
-
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({ error: resp.statusText }));
-        throw new Error(err.error || 'Filter failed');
-      }
-
-      const outBuf = await resp.arrayBuffer();
-      const outF32 = new Float32Array(outBuf);
-      const outDuration = outF32.length / numChannels / sampleRate;
-
-      const outAudioCtx = new AudioContext({ sampleRate });
-      const outBuffer = outAudioCtx.createBuffer(numChannels, outF32.length / numChannels, sampleRate);
-      for (let ch = 0; ch < numChannels; ch++) {
-        const chData = outBuffer.getChannelData(ch);
-        for (let i = 0; i < outF32.length / numChannels; i++) {
-          chData[i] = outF32[i * numChannels + ch] || 0;
-        }
-      }
-      const player = outAudioCtx.createBufferSource();
-      player.buffer = outBuffer;
-      player.connect(outAudioCtx.destination);
-      player.start();
-
-      rtStatus.textContent = `Played ${outDuration.toFixed(1)}s filtered audio`;
-      rtStartBtn.hidden = false;
-      rtStopBtn.hidden = true;
-    };
-
-    recorder.start();
-    setTimeout(() => recorder.stop(), 2000);
-  } catch (e) {
-    rtError.hidden = false;
-    rtError.textContent = e.message;
-    rtStatus.textContent = '';
-    rtStartBtn.hidden = false;
-    rtStopBtn.hidden = true;
-  }
-});
-
-rtStopBtn.addEventListener('click', () => {
-  if (rtStream) {
-    rtStream.getTracks().forEach(t => t.stop());
-    rtStream = null;
-  }
-  rtStatus.textContent = 'Stopped';
-  rtStartBtn.hidden = false;
-  rtStopBtn.hidden = true;
-});
-
-function collectRtParams() {
-  const params = {};
-  const els = rtParams.querySelectorAll('[name]');
-  for (const el of els) {
-    const key = el.name.includes('.') ? el.name.split('.').pop() : el.name;
-    let val = el.type === 'range' ? parseFloat(el.value) : el.value;
-    if (el.type === 'number') val = parseFloat(val);
-    params[key] = val;
-  }
-  return params;
-}
-
-// ── OBS Bridge ────────────────────────────────────────────
-
-const obsPreset = document.getElementById('obs-preset');
-const obsParams = document.getElementById('obs-params');
-const obsIndicator = document.getElementById('obs-indicator');
-const obsStatusText = document.getElementById('obs-status-text');
-const obsPresetBtn = document.getElementById('obs-preset-btn');
-const obsPresetStop = document.getElementById('obs-preset-stop');
-const obsLogs = document.getElementById('obs-logs');
-const obsLogContent = document.getElementById('obs-log-content');
-let obsWs = null;
-let obsLogLines = [];
-
-function loadObsPresets() {
-  const audioPresets = (presetsData || []).filter(p => p.domain === 'audio');
-  obsPreset.innerHTML = '<option value="">-- Select audio preset --</option>';
-  for (const p of audioPresets) {
-    const opt = document.createElement('option');
-    opt.value = p.name;
-    opt.textContent = p.name;
-    obsPreset.appendChild(opt);
-  }
-}
-
-obsPreset.addEventListener('change', () => {
-  const name = obsPreset.value;
-  obsParams.innerHTML = '';
-  if (!name) { obsPresetBtn.disabled = true; return; }
-  obsPresetBtn.disabled = false;
-  const preset = presetsData.find(p => p.name === name);
-  if (!preset) return;
-  const entries = Object.entries(preset.params || {});
-  if (entries.length === 0) {
-    obsParams.innerHTML = '<p class="text-muted" style="font-size:0.85rem">No parameters.</p>';
-    return;
-  }
-  for (const [key, schema] of entries) {
-    const displayKey = key.includes('.') ? key.split('.').pop() : key;
-    const isRange = schema.min !== undefined && schema.max !== undefined;
-    const hasEnum = schema.enum && schema.enum.length > 0;
-    const defaultValue = schema.default ?? (isRange ? schema.min : '');
-    const field = document.createElement('div');
-    field.className = 'param-field';
-    const label = document.createElement('label');
-    label.textContent = displayKey;
-    field.appendChild(label);
-    if (hasEnum) {
-      const select = document.createElement('select');
-      select.name = key;
-      for (const opt of schema.enum) {
-        const o = document.createElement('option');
-        o.value = String(opt);
-        o.textContent = String(opt);
-        if (opt === defaultValue) o.selected = true;
-        select.appendChild(o);
-      }
-      field.appendChild(select);
-    } else if (isRange) {
-      const range = document.createElement('input');
-      range.type = 'range'; range.name = key;
-      range.min = String(schema.min); range.max = String(schema.max);
-      range.step = schema.integer ? '1' : '0.01';
-      range.value = String(defaultValue);
-      const valueDisplay = document.createElement('span');
-      valueDisplay.className = 'param-value';
-      valueDisplay.textContent = range.value;
-      range.addEventListener('input', () => { valueDisplay.textContent = range.value; });
-      field.appendChild(range);
-      field.appendChild(valueDisplay);
-    } else {
-      const input = document.createElement('input');
-      input.type = 'number'; input.name = key; input.step = '0.01';
-      input.value = String(defaultValue);
-      if (schema.min !== undefined) input.min = String(schema.min);
-      if (schema.max !== undefined) input.max = String(schema.max);
-      field.appendChild(input);
-    }
-    obsParams.appendChild(field);
-  }
-});
-
-obsPresetBtn.addEventListener('click', async () => {
-  const name = obsPreset.value;
-  if (!name) return;
-
-  const paramEls = obsParams.querySelectorAll('[name]');
-  const params = {};
-  for (const el of paramEls) {
-    const key = el.name.includes('.') ? el.name.split('.').pop() : el.name;
-    let val = el.type === 'range' ? parseFloat(el.value) : el.value;
-    if (el.type === 'number') val = parseFloat(val);
-    params[key] = val;
-  }
-
-  try {
-    obsLogLines = [];
-    obsLogs.hidden = true;
-
-    obsWs = new WebSocket(`ws://${location.host}/ws/obs`);
-    await new Promise((resolve, reject) => {
-      obsWs.addEventListener('open', resolve, { once: true });
-      obsWs.addEventListener('error', () => reject(new Error('WS connection failed')), { once: true });
-      setTimeout(() => reject(new Error('WS timeout')), 3000);
-    });
-
-    obsIndicator.className = 'obs-status-indicator active';
-    obsStatusText.textContent = `Connected — ${name}`;
-    obsPresetBtn.hidden = true;
-    obsPresetStop.hidden = false;
-
-    obsWs.send(JSON.stringify({ type: 'switch_preset', preset: name, params }));
-
-    obsWs.addEventListener('message', (ev) => {
-      let parsed;
-      try { parsed = JSON.parse(ev.data); } catch { return; }
-      if (parsed.type === 'preset_switched') {
-        obsLogLines.push(`[${new Date().toLocaleTimeString()}] Preset → ${parsed.preset}`);
-        showObsLog();
-      } else if (parsed.type === 'error') {
-        obsLogLines.push(`[${new Date().toLocaleTimeString()}] ERROR: ${parsed.message}`);
-        showObsLog();
-        obsIndicator.className = 'obs-status-indicator error';
-      }
-    });
-
-    obsWs.addEventListener('close', () => {
-      obsWs = null;
-      obsIndicator.className = 'obs-status-indicator';
-      obsStatusText.textContent = 'Disconnected';
-      obsPresetBtn.hidden = false;
-      obsPresetStop.hidden = true;
-    });
-  } catch (e) {
-    obsIndicator.className = 'obs-status-indicator error';
-    obsStatusText.textContent = `Error: ${e.message}`;
-    obsPresetBtn.hidden = false;
-    obsPresetStop.hidden = true;
-  }
-});
-
-obsPresetStop.addEventListener('click', () => {
-  if (obsWs) { obsWs.close(); obsWs = null; }
-  obsPresetBtn.hidden = false;
-  obsPresetStop.hidden = true;
-  obsIndicator.className = 'obs-status-indicator';
-  obsStatusText.textContent = 'Idle';
-});
-
-function showObsLog() {
-  obsLogs.hidden = false;
-  obsLogContent.textContent = obsLogLines.slice(-50).join('\n');
-  obsLogContent.scrollTop = obsLogContent.scrollHeight;
-}
-
-// Show realtime/obs sections after file upload
-const origShowProbe = window.showProbeInfo;
-showProbeInfo = function(info) {
-  origShowProbe(info);
-  rtSection.hidden = false;
-  loadRealtimePresets();
-  loadGpuInfo();
-  loadObsPresets();
-};
-
 // ── Task execution ────────────────────────────────────────
 
 async function startTask(presetName, params) {
@@ -835,4 +458,69 @@ function clearAllState() {
   nlError.hidden = true;
   paramFields.innerHTML = '';
   nlParseBtn.disabled = true;
+  visionSection.hidden = true;
+  visionResult.hidden = true;
+  visionError.hidden = true;
+  visionLoading.hidden = true;
+}
+
+// ── Vision OCR ────────────────────────────────────────────
+
+visionOcrBtn.addEventListener('click', async () => {
+  if (!currentFileId) return;
+
+  visionError.hidden = true;
+  visionResult.hidden = true;
+  visionLoading.hidden = false;
+  visionStatus.textContent = 'Running OCR...';
+  visionOcrBtn.disabled = true;
+
+  const sampleRate = parseFloat(visionSampleRate.value) || 1;
+  const lang = visionLang.value.trim() || 'en';
+
+  try {
+    const resp = await fetch('/api/vision/ocr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileId: currentFileId, sampleRate, lang }),
+    });
+    const data = await resp.json();
+    visionLoading.hidden = true;
+    visionOcrBtn.disabled = false;
+
+    if (!resp.ok || !data.success) {
+      visionError.hidden = false;
+      visionError.textContent = data.error || 'OCR failed';
+      return;
+    }
+
+    const frames = data.data.frames || [];
+    if (frames.length === 0) {
+      visionResult.innerHTML = '<p class="text-muted">No text detected.</p>';
+    } else {
+      let html = `<p class="text-muted">OCR completed in ${data.durationMs}ms, ${frames.length} frame(s)</p>`;
+      for (const f of frames) {
+        const valid = f.texts.filter(t => !t.error);
+        if (valid.length === 0) continue;
+        html += `<div class="ocr-frame"><strong>@ ${f.t}s</strong><ul>`;
+        for (const t of valid) {
+          html += `<li><span class="ocr-text">${escapeHtml(t.text)}</span> <span class="ocr-conf">(${(t.conf * 100).toFixed(0)}%)</span></li>`;
+        }
+        html += '</ul></div>';
+      }
+      visionResult.innerHTML = html;
+    }
+    visionResult.hidden = false;
+  } catch (e) {
+    visionLoading.hidden = true;
+    visionOcrBtn.disabled = false;
+    visionError.hidden = false;
+    visionError.textContent = e.message;
+  }
+});
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.appendChild(document.createTextNode(str));
+  return div.innerHTML;
 }

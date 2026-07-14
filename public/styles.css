@@ -109,20 +109,11 @@ input[type="number"] { width: 80px; }
 .stream-badge.audio { background: rgba(99,102,241,0.2); color: #818cf8; }
 .stream-badge.video { background: rgba(34,197,94,0.2); color: #4ade80; }
 
-/* GPU info */
-.gpu-info { margin-bottom: 16px; padding: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); }
-.gpu-backend { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 0.85rem; }
-.gpu-backend:last-child { border-bottom: none; }
-.gpu-backend-name { font-weight: 600; }
-.gpu-avail .gpu-backend-status { color: var(--green); }
-.gpu-unavail .gpu-backend-status { color: var(--text-muted); }
-#rt-preset { min-width: 200px; }
-
-/* OBS Bridge */
-.obs-status-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }
-.obs-status-indicator { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--text-muted); }
-.obs-status-indicator.active { background: var(--green); }
-.obs-status-indicator.error { background: var(--red); }
-.obs-actions { display: flex; gap: 12px; margin-top: 16px; }
-.obs-logs { margin-top: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
-.obs-log-content { font-family: 'SF Mono', 'Fira Code', monospace; font-size: 0.78rem; color: var(--text-muted); max-height: 200px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; line-height: 1.4; }
+/* Vision OCR */
+.vision-result { margin-top: 16px; max-height: 400px; overflow-y: auto; }
+.ocr-frame { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 8px; }
+.ocr-frame strong { font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 6px; }
+.ocr-frame ul { list-style: none; padding: 0; }
+.ocr-frame li { padding: 2px 0; font-size: 0.9rem; }
+.ocr-text { font-family: 'SF Mono', 'Fira Code', monospace; color: var(--text); }
+.ocr-conf { color: var(--text-muted); font-size: 0.8rem; }
