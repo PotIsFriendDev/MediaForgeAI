@@ -1,5 +1,5 @@
 import { probeMediaCached } from '../probe/index.js';
-import { applyPreset, getPresetByName } from '../presets/index.js';
+import { applyPreset, getPresetByName, resolveEncoderArgs } from '../presets/index.js';
 import { compileFilterGraph } from '../filters/index.js';
 import { runFfmpeg } from '../exec/index.js';
 import { detectHighlights } from '../editor/index.js';
@@ -74,7 +74,7 @@ export const applyPresetTool = {
                 input,
                 output,
                 filter: compiled,
-                encoderArgs: spec.domain === 'audio' ? ['-c:a', 'pcm_s16le'] : ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'],
+                encoderArgs: resolveEncoderArgs(spec, params),
             });
             return { success: result.exitCode === 0, output: `Done in ${result.durationMs}ms`, data: result };
         }

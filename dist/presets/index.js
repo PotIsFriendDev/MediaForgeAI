@@ -18,9 +18,23 @@ import { equalizer } from './equalizer.js';
 import { tremolo } from './tremolo.js';
 import { vibrato } from './vibrato.js';
 import { upscale } from './upscale.js';
-export const presets = [lofiDegrade, echo, underwater, adpcm, delogo, letterbox, colorGrade, noiseReduction, loudnorm, highpass, compressor, equalizer, tremolo, vibrato, upscale];
+import { reverb } from './reverb.js';
+import { pitchShift } from './pitch-shift.js';
+import { telephone } from './telephone.js';
+import { toGif } from './to-gif.js';
+import { xiaohongshu } from './xiaohongshu.js';
+import { wechatCompress } from './wechat-compress.js';
+export const presets = [
+    lofiDegrade, echo, underwater, adpcm,
+    delogo, letterbox, colorGrade,
+    noiseReduction, loudnorm,
+    highpass, compressor, equalizer,
+    tremolo, vibrato, upscale,
+    reverb, pitchShift, telephone,
+    toGif, xiaohongshu, wechatCompress,
+];
 export function getPresetByName(name) {
     return presets.find(p => p.name === name) ?? null;
 }
-export { applyPreset } from './base.js';
+export { applyPreset, resolveEncoderArgs } from './base.js';
 //# sourceMappingURL=index.js.map

@@ -19,6 +19,25 @@ export function applyPreset(spec, opts) {
         outputs: [built.outputPad],
     };
 }
+/** Resolve encoder args from a PresetSpec. Falls back to domain defaults
+ *  if the spec does not declare custom encoderArgs. */
+export function resolveEncoderArgs(spec, params) {
+    if (spec.encoderArgs) {
+        const resolved = {};
+        for (const p of spec.params) {
+            if (params?.[p.key] !== undefined) {
+                resolved[p.key] = params[p.key];
+            }
+            else {
+                resolved[p.key] = p.defaultValue;
+            }
+        }
+        return spec.encoderArgs(resolved);
+    }
+    return spec.domain === 'audio'
+        ? ['-c:a', 'pcm_s16le']
+        : ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'];
+}
 /** Aggregate every preset's param schemas into a single schemas map
  *  keyed by `${nodeName}.${paramKey}` for the compiler. */
 export function collectSchemas(specs) {

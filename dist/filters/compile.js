@@ -48,7 +48,10 @@ function validateAndFormat(nodeName, paramKey, value, schema) {
     }
     return escapeValueForFFmpeg(value);
 }
-export function compileFilterGraph(graph, schemas = {}) {
+export function compileFilterGraph(graph, schemas = {}, options) {
+    if (options?.gpu) {
+        graph = wrapGpu(graph, options.gpu);
+    }
     const emitted = new Set();
     const outputLabels = {};
     const segments = [];
@@ -78,6 +81,114 @@ export function compileFilterGraph(graph, schemas = {}) {
         filterComplex: segments.join(';'),
         outputLabels,
     };
+}
+// ── GPU wrapping ──────────────────────────────────────────────────────────
+//
+// When the caller requests a GPU backend we rewrite the filter graph so that
+// every video input passes through a hwupload filter before reaching the
+// first user-supplied node, and every video output passes through a
+// hwdownload,format=nv12 pair before being exposed to -map.
+//
+// Source filters (nodes that consume zero video inputs and produce video
+// outputs) are left untouched — generated content runs on the CPU.
+const GPU_UPLOAD = {
+    cuda: 'hwupload_cuda',
+    vaapi: 'hwupload_vaapi',
+    amf: 'hwupload',
+};
+const GPU_SCALE_RENAME = {
+    cuda: 'scale_cuda',
+    vaapi: 'scale_vaapi',
+    amf: undefined,
+};
+function wrapGpu(graph, backend) {
+    const uploadName = GPU_UPLOAD[backend];
+    const scaleRename = GPU_SCALE_RENAME[backend];
+    // 1. Find video input labels ("0:v", "1:v", etc.) consumed by any node.
+    const videoInputLabels = new Set();
+    for (const node of graph.nodes) {
+        for (let j = 0; j < node.inputs.length; j++) {
+            const inp = node.inputs[j];
+            if (inp && /^\d+:v$/i.test(inp))
+                videoInputLabels.add(inp);
+        }
+    }
+    // 2. Build the new node array.
+    //    Upload nodes go first, then the original nodes (with input rewrites).
+    const newNodes = [];
+    // 2a. Insert one upload node per unique video input.
+    //     Store the FULL padded label so subsequent node input rewrites match
+    //     what serializeNode will emit via padLabel().
+    const uploadPadded = new Map(); // video input → full padded label
+    let uploadIdx = 0;
+    for (const vl of videoInputLabels) {
+        const outName = `up_${uploadIdx}`;
+        const nodeId = `n${uploadIdx}`;
+        const padded = padLabel(nodeId, outName);
+        uploadPadded.set(vl, padded);
+        newNodes.push({
+            name: uploadName,
+            inputs: [vl],
+            outputs: [outName],
+            params: {},
+        });
+        uploadIdx++;
+    }
+    const uploadCount = videoInputLabels.size;
+    // 2b. Copy user nodes, rewriting video-input refs and optionally renaming
+    //     scale filters.
+    const oldToNew = new Map();
+    for (let i = 0; i < graph.nodes.length; i++) {
+        const node = graph.nodes[i];
+        const inputs = node.inputs.map(inp => (inp ? (uploadPadded.get(inp) ?? inp) : inp));
+        let name = node.name;
+        if (scaleRename && name === 'scale')
+            name = scaleRename;
+        newNodes.push({ name, inputs, outputs: [...node.outputs], params: { ...node.params } });
+        oldToNew.set(i, i + uploadCount);
+    }
+    // 2c. Remap intermediate labels that reference shifted original node indices.
+    //     Skip labels that refer to upload nodes (n*__up_*) — those are already
+    //     at their correct position.
+    for (const node of newNodes) {
+        for (let j = 0; j < node.inputs.length; j++) {
+            const inp = node.inputs[j];
+            if (!inp)
+                continue;
+            const m = inp.match(/^n(\d+)__(.+)/);
+            if (m && !m[2].startsWith('up_')) {
+                const oldIdx = parseInt(m[1], 10);
+                if (oldToNew.has(oldIdx)) {
+                    node.inputs[j] = `n${oldToNew.get(oldIdx)}__${m[2]}`;
+                }
+            }
+        }
+    }
+    // 3. Rebuild outputs, inserting download nodes after video outputs.
+    let downloadCounter = 0;
+    const newOutputs = [];
+    for (const out of graph.outputs) {
+        // Remap output ref to new indices first.
+        const m = out.ref.match(/^n(\d+)__(.+)/);
+        const ref = m
+            ? `n${oldToNew.get(parseInt(m[1], 10)) ?? m[1]}__${m[2]}`
+            : out.ref;
+        if (out.stream === 'video') {
+            const dlName = `down_${downloadCounter++}`;
+            newNodes.push({
+                name: 'hwdownload',
+                inputs: [ref],
+                outputs: [dlName],
+                params: {},
+            });
+            const dlNodeId = `n${newNodes.length - 1}`;
+            newOutputs.push({ ...out, ref: padLabel(dlNodeId, dlName) });
+        }
+        else {
+            newOutputs.push({ ...out, ref });
+        }
+    }
+    return { nodes: newNodes, outputs: newOutputs };
 }
 function serializeNode(node, nodeId, schemas) {
     if (node.outputs.length === 0) {

@@ -36,8 +36,8 @@ MediaForgeAI 是 [ffmpeg-toolchain](https://github.com/anomalyco/ffmpeg-toolchai
 ## 包含的功能
 
 | Phase | 内容 |
-|---|---|
-| 0–7 | 探测 / 滤镜编译器 / 15 个预设 / 执行 / 意图解析 / 重试 / CLI |
+|---|---|---|
+| 0–7 | 探测 / 滤镜编译器 / 21 个预设 / 执行 / 意图解析 / 重试 / CLI |
 | 8 | letterbox + color-grade 视频预设，批处理 |
 | 9 | YOLO 物体检测 / CLIP 风格分类 / **OCR 文字识别**（需 Python 环境） |
 | 10 | 高光检测（音量包络 + 关键词 + 场景变化） |
@@ -45,6 +45,8 @@ MediaForgeAI 是 [ffmpeg-toolchain](https://github.com/anomalyco/ffmpeg-toolchai
 | 12 | Agent 编排（6 个工具 + Anthropic tool-calling 循环） |
 | 13 | Realtime pipe、OBS Bridge（HTTP+WS）、GPU 检测+编译 |
 | 14 | Web UI（上传/预设/参数/进度/下载/实时/OBS） — 内嵌 `serve` 子命令 |
+| 15 | CLI 多效果链路修复 + 新预设（reverb/pitch_shift/telephone/to_gif/xiaohongshu/wechat_compress） |
+| 16 | Python GUI（PySide6 桌面应用 — Presets/Process/Batch/Server 四标签页） |
 
 ## 目录结构
 
@@ -55,20 +57,23 @@ dist/
   server/           # Fastify Web 服务器（含实时/GPU/OBS Bridge 端点）
   probe/            # ffprobe 封装
   filters/          # 滤镜编译器
-  presets/          # 15 个已注册预设
+  presets/          # 21 个已注册预设（含 Phase 15 reverb/pitch_shift/telephone/to_gif/xiaohongshu/wechat_compress）
   intent/           # LLM 适配器 + schema + 重试
   exec/             # ffmpeg 子进程运行器
   editor/           # 高光检测
   agent/            # Agent 编排
   vision/           # Vision worker TS 集成
+  update-check.js   # 启动前版本检查
 public/             # Web UI 前端（中英双语，含实时预览 + OBS Bridge 面板）
+workers/
+  gui/              # PySide6 桌面 GUI（main.py / requirements.txt）
 ```
 
 ## 环境要求
 
 - Node ≥ 20
 - ffmpeg / ffprobe ≥ 5.0，且在 PATH 上（或设置 `FFMPEG_PATH`）
-- **Python 3.10+**（仅 Phase 9 vision 功能需要 — YOLO/CLIP/OCR/Whisper，非必需）
+- **Python 3.9+**（Phase 9 vision 功能 + Phase 16 GUI 功能需要 — 非必需）
 
 ## 安装
 
@@ -115,6 +120,10 @@ node dist/cli/main.js realtime obs-bridge --port 9800 --preset echo
 
 # Web UI（含 Realtime + OBS Bridge 面板）
 node dist/cli/main.js serve --port 3000
+
+# 桌面 GUI（Phase 16）：PySide6 图形界面
+pip install PySide6
+python workers/gui/main.py
 ```
 
 ## 架构
@@ -123,7 +132,7 @@ node dist/cli/main.js serve --port 3000
 |---|---|---|---|
 | 0 | `dist/config.js` | 定位并校验 ffmpeg/ffprobe 版本 | 否 |
 | 1 | `dist/probe/` | ffprobe → 强类型 `MediaInfo`；内存缓存 | 否 |
-| 2 | `dist/filters/` + `dist/presets/` | 滤镜图编译器 + 15 个预设 | 否 |
+| 2 | `dist/filters/` + `dist/presets/` | 滤镜图编译器 + 21 个预设（含导出格式预设） | 否 |
 | 3 | `dist/exec/` | ffmpeg 子进程，进度回调，中断 | 否 |
 | 4 | `dist/intent/` | LLM 适配器（Anthropic / OpenAI / Mock）+ Zod schema + service | **是** |
 | 5 | `dist/intent/retry.js` | 把 ffmpeg stderr 喂回 LLM，最多重试 N 次 | **是** |
@@ -133,6 +142,7 @@ node dist/cli/main.js serve --port 3000
 | 9 | `dist/editor/` | 高光检测 | 否 |
 | 10 | `dist/agent/` | Agent 编排 | **是**（顶层规划） |
 | 11 | `dist/realtime/` | Realtime pipe、GPU 检测、OBS Bridge | 否 |
+| 12 | `workers/gui/` | PySide6 桌面 GUI — Presets/Process/Batch/Server 四标签页 | 否 |
 
 ## Web UI
 

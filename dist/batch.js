@@ -1,4 +1,4 @@
-import { applyPreset, getPresetByName } from './presets/index.js';
+import { applyPreset, getPresetByName, resolveEncoderArgs } from './presets/index.js';
 import { compileFilterGraph } from './filters/index.js';
 import { runFfmpeg } from './exec/index.js';
 export async function runBatchPreset(items, opts) {
@@ -18,9 +18,7 @@ export async function runBatchPreset(items, opts) {
                 input: item.input,
                 output: item.output,
                 filter: compiled,
-                encoderArgs: opts.encoderArgs ?? (spec.domain === 'audio'
-                    ? ['-c:a', 'pcm_s16le']
-                    : ['-c:v', 'libx264', '-pix_fmt', 'yuv420p']),
+                encoderArgs: opts.encoderArgs ?? resolveEncoderArgs(spec),
                 dryRun: opts.dryRun,
             });
             opts.onProgress?.(item.input, result);

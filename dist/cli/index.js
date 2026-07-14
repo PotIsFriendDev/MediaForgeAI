@@ -11,11 +11,14 @@
 // `preset apply` subcommand skips the LLM path entirely.
 import { probeMediaCached } from '../probe/index.js';
 import { compileFilterGraph, FilterCompileError } from '../filters/index.js';
-import { applyPreset, getPresetByName, presets } from '../presets/index.js';
+import { applyPreset, getPresetByName, presets, resolveEncoderArgs } from '../presets/index.js';
 import { runFfmpeg } from '../exec/index.js';
 import { IntentService, MockLlmAdapter } from '../intent/index.js';
 import { runBatchPreset } from '../batch.js';
 import { ToolchainError } from '../errors.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, extname } from 'node:path';
 import { runVisionWorker, checkPythonEnvironment } from '../vision/index.js';
 import { DetectResultSchema, StyleResultSchema, OcrResultSchema } from '../vision/types.js';
 import { detectHighlights } from '../editor/index.js';
@@ -86,7 +89,32 @@ async function cmdProbe(input, io) {
         audioStreams: info.audio.map(a => ({ codec: a.codec, rate: a.sampleRate, ch: a.channels })),
     }, null, 2) + '\n');
 }
-function cmdPresetList(io) {
+function paramType(schema) {
+    if (schema.enum)
+        return 'string';
+    if (schema.integer)
+        return 'integer';
+    return 'number';
+}
+function cmdPresetList(args, io) {
+    if (args.flags['json']) {
+        const data = presets.map(p => ({
+            name: p.name,
+            domain: p.domain,
+            description: p.description,
+            params: p.params.map(param => ({
+                key: param.key,
+                description: param.description,
+                type: paramType(param.schema),
+                default: param.defaultValue,
+                ...(param.schema.min !== undefined ? { min: param.schema.min } : {}),
+                ...(param.schema.max !== undefined ? { max: param.schema.max } : {}),
+                ...(param.schema.enum ? { choices: [...param.schema.enum] } : {}),
+            })),
+        }));
+        io.stdout(JSON.stringify(data, null, 2) + '\n');
+        return;
+    }
     const lines = [];
     for (const p of presets) {
         lines.push(`${p.name} (${p.domain}): ${p.description}`);
@@ -123,7 +151,7 @@ async function cmdPresetApply(args, io) {
         input,
         output,
         filter: compiled,
-        encoderArgs: spec.domain === 'audio' ? ['-c:a', 'pcm_s16le'] : ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'],
+        encoderArgs: resolveEncoderArgs(spec, params),
         dryRun,
         onProgress: dryRun ? undefined : (p) => printProgress(p, io),
     });
@@ -172,7 +200,7 @@ async function cmdBatch(args, io) {
         throw new ToolchainError('BATCH_FAILED', `${failed.length}/${results.length} files failed`);
     }
 }
-async function cmdProcess(args, io) {
+async function cmdProcess(args, io, llmAdapter) {
     const input = args.positional[0];
     if (!input)
         throw new ToolchainError('USAGE', 'process <input> --describe "..." [--dry-run] [--output out.mp4]');
@@ -188,7 +216,7 @@ async function cmdProcess(args, io) {
     const info = await probeMediaCached(input);
     const mediaShape = { audio: info.audio.length > 0, video: info.video.length > 0 };
     // Build intent via LLM (mock by default — production injects AnthropicAdapter)
-    const llm = new MockLlmAdapter();
+    const llm = llmAdapter ?? new MockLlmAdapter();
     const intent = new IntentService(llm);
     const result = await intent.fromUserDescription(describe, mediaShape);
     if (result.kind === 'need_clarification') {
@@ -213,26 +241,78 @@ async function cmdProcess(args, io) {
             for (const w of result.explanation.warnings)
                 io.stderr(`  - ${w}\n`);
         }
-        // Apply each effect graph in turn. For simplicity in the CLI we just
-        // take the first graph — multi-effect chaining is exercised in tests.
-        const graph = result.graphs[0];
-        const presetName = result.intent.effects[0].type;
-        const spec = getPresetByName(presetName);
-        const compiled = compileFilterGraph(graph, spec.paramSchemas());
-        const r = await runFfmpeg({
-            input,
-            output,
-            filter: compiled,
-            encoderArgs: spec.domain === 'audio' ? ['-c:a', 'pcm_s16le'] : ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'],
-            dryRun,
-            onProgress: dryRun ? undefined : (p) => printProgress(p, io),
-        });
-        if (dryRun) {
-            io.stdout('\nDry run — would execute:\n');
-            io.stdout('  ' + r.command.join(' ') + '\n');
+        const graphs = result.graphs;
+        const effects = result.intent.effects;
+        if (graphs.length === 1) {
+            // Single effect — original path, no temp file overhead.
+            const presetName = effects[0].type;
+            const spec = getPresetByName(presetName);
+            const compiled = compileFilterGraph(graphs[0], spec.paramSchemas());
+            const r = await runFfmpeg({
+                input,
+                output,
+                filter: compiled,
+                encoderArgs: resolveEncoderArgs(spec, effects[0].params),
+                dryRun,
+                onProgress: dryRun ? undefined : (p) => printProgress(p, io),
+            });
+            if (dryRun) {
+                io.stdout('\nDry run — would execute:\n');
+                io.stdout('  ' + r.command.join(' ') + '\n');
+            }
+            else {
+                io.stdout(`\nDone in ${r.durationMs}ms\n`);
+            }
         }
         else {
-            io.stdout(`\nDone in ${r.durationMs}ms\n`);
+            // Multiple effects — chain via intermediate temp files.
+            const tempDir = mkdtempSync(join(tmpdir(), 'toolchain-chain-'));
+            let currentInput = input;
+            let totalDuration = 0;
+            const allCommands = [];
+            try {
+                for (let i = 0; i < graphs.length; i++) {
+                    const eff = effects[i];
+                    const spec = getPresetByName(eff.type);
+                    const isLast = i === graphs.length - 1;
+                    const stepOutput = isLast
+                        ? output
+                        : join(tempDir, `step-${i}${extname(output)}`);
+                    const compiled = compileFilterGraph(graphs[i], spec.paramSchemas());
+                    // Passthrough streams not targeted by this effect's domain.
+                    const passthroughStreams = [];
+                    if (spec.domain === 'audio' && mediaShape.video) {
+                        passthroughStreams.push('0:v');
+                    }
+                    else if (spec.domain === 'video' && mediaShape.audio) {
+                        passthroughStreams.push('0:a');
+                    }
+                    const r = await runFfmpeg({
+                        input: currentInput,
+                        output: stepOutput,
+                        filter: compiled,
+                        passthroughStreams,
+                        encoderArgs: resolveEncoderArgs(spec, eff.params),
+                        dryRun,
+                        onProgress: dryRun ? undefined : (p) => printProgress(p, io),
+                    });
+                    totalDuration += r.durationMs;
+                    allCommands.push(r.command);
+                    currentInput = stepOutput;
+                }
+                if (dryRun) {
+                    io.stdout('\nDry run — would execute chain of ' + graphs.length + ' steps:\n');
+                    for (const cmd of allCommands) {
+                        io.stdout('  ' + cmd.join(' ') + '\n');
+                    }
+                }
+                else {
+                    io.stdout(`\nDone in ${totalDuration}ms (${graphs.length} steps)\n`);
+                }
+            }
+            finally {
+                rmSync(tempDir, { recursive: true, force: true });
+            }
         }
         return 0;
     }
@@ -341,39 +421,40 @@ async function cmdAgent(args, io) {
 }
 // ── Usage ─────────────────────────────────────────────────
 function printUsage(io) {
-    io.stdout(`MediaForgeAI — AI-powered media processing (LLM produces JSON, never shell commands)
+    io.stdout(`ffmpeg-toolchain — LLM-driven ffmpeg effects (LLM produces JSON, never shell commands)
 
 Usage:
-  mediaforgeai process <input> --describe "..." [--dry-run] [--output out.mp4]
-  mediaforgeai probe <input>
-  mediaforgeai preset list
-  mediaforgeai preset apply <name> --input in --output out [--param k=v,...]
-  mediaforgeai batch --preset <name> [--param k=v,...] [--dry-run] <file>...
-  mediaforgeai vision check
-  mediaforgeai vision detect <input> [--sample-rate N] [--conf N]
-  mediaforgeai vision style <input> --labels "cat,dog,..."
-  mediaforgeai vision ocr <input> [--sample-rate N] [--lang en,ch_sim]
-  mediaforgeai highlights <audio-file> [--threshold N] [--transcribe JSON] [--detect JSON]
-  mediaforgeai agent <prompt text>
-  mediaforgeai realtime preset <name> [--param k=v ...] [--gpu <backend>]
-  mediaforgeai realtime obs-bridge [--port 9800] [--preset <name>]
-  mediaforgeai realtime list-devices
-  mediaforgeai realtime list-gpu
-  mediaforgeai serve [--port 3000]
+  toolchain process <input> --describe "..." [--dry-run] [--output out.mp4]
+  toolchain probe <input>
+  toolchain preset list [--json]
+  toolchain preset apply <name> --input in --output out [--param k=v,...]
+  toolchain batch --preset <name> [--param k=v,...] [--dry-run] <file>...
+  toolchain vision check
+  toolchain vision detect <input> [--sample-rate N] [--conf N]
+  toolchain vision style <input> --labels "cat,dog,..."
+  toolchain vision ocr <input> [--sample-rate N] [--lang en,ch_sim]
+  toolchain highlights <audio-file> [--threshold N] [--transcribe JSON] [--detect JSON]
+  toolchain agent <prompt text>
+  toolchain realtime preset <name> [--param k=v ...] [--gpu <backend>]
+  toolchain realtime obs-bridge [--port 9800] [--preset <name>]
+  toolchain realtime list-devices
+  toolchain realtime list-gpu
+  toolchain gui
+  toolchain serve [--port 3000] [--skip-update-check]
 `);
 }
-export async function run(argv, io = defaultIo) {
+export async function run(argv, io = defaultIo, llmAdapter) {
     const args = parseArgs(argv);
     // The "need_clarification" path returns 2 instead of throwing, so we
     // thread the return code through cmdProcess.
     if (args.command === 'process') {
-        return runProcessCmd(args, io);
+        return runProcessCmd(args, io, llmAdapter);
     }
     return runMain(args, io);
 }
-async function runProcessCmd(args, io) {
+async function runProcessCmd(args, io, llmAdapter) {
     try {
-        return await cmdProcess(args, io);
+        return await cmdProcess(args, io, llmAdapter);
     }
     catch (e) {
         return reportError(e, io);
@@ -401,7 +482,7 @@ async function runMain(args, io) {
             case 'preset': {
                 const sub = args.positional[0];
                 if (sub === 'list') {
-                    cmdPresetList(io);
+                    cmdPresetList(args, io);
                     return 0;
                 }
                 if (sub === 'apply') {
@@ -429,7 +510,30 @@ async function runMain(args, io) {
                 const { runRealtimeCli } = await import('../realtime/cli.js');
                 return runRealtimeCli(args.positional, io);
             }
+            case 'gui': {
+                const { spawn } = await import('node:child_process');
+                const { dirname, join } = await import('node:path');
+                const { fileURLToPath } = await import('node:url');
+                const __dirname = dirname(fileURLToPath(import.meta.url));
+                const guiScript = join(__dirname, '..', '..', 'workers', 'gui', 'main.py');
+                const py = process.platform === 'win32' ? 'python' : 'python3';
+                const child = spawn(py, [guiScript], {
+                    stdio: 'inherit',
+                    cwd: join(__dirname, '..', '..'),
+                });
+                return new Promise(resolve => {
+                    child.on('close', (code) => resolve(code ?? 0));
+                });
+            }
             case 'serve': {
+                const { checkForUpdate, formatUpdateMessage } = await import('../update-check.js');
+                const skipCheck = args.flags['skip-update-check'] === true || args.flags['skip-update-check'] === 'true';
+                if (!skipCheck) {
+                    const result = await checkForUpdate();
+                    const msg = formatUpdateMessage(result);
+                    if (msg)
+                        io.stderr(msg);
+                }
                 const { startServer } = await import('../server/index.js');
                 const port = typeof args.flags['port'] === 'string' ? Number(args.flags['port']) : 3000;
                 await startServer(port);
