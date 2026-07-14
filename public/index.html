@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MediaForgeAI</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="header-top">
+      <div>
+        <h1>MediaForgeAI</h1>
+        <p class="subtitle" id="header-subtitle">Upload media, apply presets, download results</p>
+      </div>
+      <button id="lang-toggle" class="lang-btn" title="Switch language">中文</button>
+    </div>
+  </header>
+
+  <!-- Upload -->
+  <section id="upload-section" class="card">
+    <h2 id="section-upload">Upload</h2>
+    <div id="drop-zone" class="drop-zone">
+      <p class="drop-text" id="drop-text">Drop a media file here or click to browse</p>
+      <p class="drop-hint" id="drop-hint">All common formats supported &middot; max 500 MB</p>
+      <input type="file" id="file-input" hidden>
+    </div>
+    <div id="upload-progress" class="upload-progress" hidden>
+      <div class="progress-bar"><div class="progress-fill" id="upload-fill"></div></div>
+      <span id="upload-status">Uploading...</span>
+    </div>
+    <div id="upload-error" class="error-box" hidden></div>
+  </section>
+
+  <!-- Probe Result -->
+  <section id="probe-section" class="card" hidden>
+    <h2 id="section-probe">Media Info</h2>
+    <div id="probe-content"></div>
+  </section>
+
+  <!-- Natural Language Input -->
+  <section id="nl-section" class="card" hidden>
+    <h2 id="section-nl">Describe Effect</h2>
+    <p class="nl-hint" id="nl-hint">Describe what you want in natural language, e.g. "underwater voice with light echo" or "降噪并调大音量"</p>
+    <textarea id="nl-input" class="nl-input" rows="3" placeholder='e.g. "underwater voice with light echo"'></textarea>
+    <button id="nl-parse-btn" class="btn btn-primary" disabled>Parse with LLM</button>
+    <div id="nl-loading" class="upload-progress" hidden>
+      <div class="progress-bar"><div class="progress-fill progress-indeterminate"></div></div>
+      <span id="nl-status" class="text-muted">Calling LLM...</span>
+    </div>
+    <div id="nl-error" class="error-box" hidden></div>
+  </section>
+
+  <!-- Intent Confirmation -->
+  <section id="intent-section" class="card" hidden>
+    <h2 id="section-intent">Confirm Effect</h2>
+    <div id="intent-content"></div>
+    <div class="intent-actions">
+      <button id="intent-execute-btn" class="btn btn-primary">Execute</button>
+      <button id="intent-cancel-btn" class="btn btn-secondary">Cancel</button>
+    </div>
+  </section>
+
+  <!-- Preset Application (manual) -->
+  <section id="preset-section" class="card" hidden>
+    <h2 id="section-preset">Apply Preset (Manual)</h2>
+    <div class="form-row">
+      <label for="preset-select" id="preset-label">Preset</label>
+      <select id="preset-select"></select>
+    </div>
+    <div id="param-fields" class="param-fields"></div>
+    <button id="apply-btn" class="btn btn-primary" id="apply-btn-label">Apply Preset</button>
+  </section>
+
+  <!-- Realtime Live Preview -->
+  <section id="realtime-section" class="card" hidden>
+    <h2 id="section-realtime">Realtime Preview</h2>
+    <div id="gpu-info" class="gpu-info" hidden>
+      <h3 style="font-size:0.9rem;font-weight:600;margin-bottom:8px">GPU Accelerators</h3>
+      <div id="gpu-backends"></div>
+    </div>
+    <div class="form-row">
+      <label for="rt-preset" id="rt-preset-label">Preset</label>
+      <select id="rt-preset"></select>
+    </div>
+    <div id="rt-params" class="param-fields"></div>
+    <div class="form-row">
+      <label for="rt-sample-rate" id="rt-sample-label">Sample Rate</label>
+      <select id="rt-sample-rate">
+        <option value="44100">44100 Hz</option>
+        <option value="48000" selected>48000 Hz</option>
+        <option value="96000">96000 Hz</option>
+      </select>
+    </div>
+    <button id="rt-start-btn" class="btn btn-primary" disabled>Start Preview</button>
+    <button id="rt-stop-btn" class="btn btn-secondary" hidden>Stop</button>
+    <div id="rt-status" class="text-muted" style="margin-top:8px"></div>
+    <div id="rt-error" class="error-box" hidden></div>
+  </section>
+
+  <!-- OBS Bridge Control Panel -->
+  <section id="obs-section" class="card">
+    <h2 id="section-obs">OBS Bridge</h2>
+    <div class="obs-status-bar">
+      <span class="obs-status-indicator" id="obs-indicator"></span>
+      <span id="obs-status-text" class="text-muted">Idle</span>
+    </div>
+    <div class="form-row">
+      <label for="obs-preset" id="obs-preset-label">Preset</label>
+      <select id="obs-preset"></select>
+    </div>
+    <div id="obs-params" class="param-fields"></div>
+    <div class="obs-actions">
+      <button id="obs-preset-btn" class="btn btn-primary">Set Preset</button>
+      <button id="obs-preset-stop" class="btn btn-secondary" hidden>Clear Preset</button>
+    </div>
+    <div id="obs-logs" class="obs-logs" hidden>
+      <h3 style="font-size:0.85rem;font-weight:600;margin-bottom:4px">Bridge Log</h3>
+      <pre id="obs-log-content" class="obs-log-content"></pre>
+    </div>
+  </section>
+
+  <!-- Progress + Download -->
+  <section id="task-section" class="card" hidden>
+    <h2 id="section-task">Progress</h2>
+    <div id="task-progress" class="upload-progress">
+      <div class="progress-bar"><div class="progress-fill" id="task-fill"></div></div>
+      <span id="task-status" class="text-muted">Processing...</span>
+    </div>
+    <div id="task-error" class="error-box" hidden></div>
+    <div id="download-section" hidden>
+      <a id="download-link" class="btn btn-success">Download Result</a>
+    </div>
+  </section>
+</div>
+<script src="/i18n.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
