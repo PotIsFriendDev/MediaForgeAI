@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
 import { runVisionWorker, checkPythonEnvironment } from '../vision/index.js';
 import { DetectResultSchema, StyleResultSchema, OcrResultSchema } from '../vision/types.js';
-import { detectHighlights } from '../editor/index.js';
+import { detectHighlights, computeSmartCrop } from '../editor/index.js';
 import { runAgent, allTools } from '../agent/index.js';
 const defaultIo = {
     stdout: (s) => process.stdout.write(s),
@@ -409,6 +409,150 @@ async function cmdHighlights(args, io) {
     }
     io.stdout(JSON.stringify(candidates, null, 2) + '\n');
 }
+// ── Smart Reframe Command (Phase 15.2a) ────────────────────
+async function cmdSmartReframe(args, io) {
+    const input = args.positional[0];
+    if (!input)
+        throw new ToolchainError('USAGE', 'smart-reframe <input> --output out [--aspect 9:16] [--smooth N] [--detect-conf N] [--sample-rate N] [--dry-run]');
+    const output = typeof args.flags['output'] === 'string' ? args.flags['output'] : input.replace(/(\.\w+)?$/, '.reframe.mp4');
+    const dryRun = args.flags['dry-run'] === true;
+    // Parse options
+    const aspectFlag = typeof args.flags['aspect'] === 'string' ? args.flags['aspect'] : '9:16';
+    const aspectParts = aspectFlag.split(':').map(Number);
+    if (aspectParts.length !== 2 || aspectParts.some(isNaN)) {
+        throw new ToolchainError('USAGE', '--aspect must be in format w:h (e.g. 9:16)');
+    }
+    const targetAspect = { w: aspectParts[0], h: aspectParts[1] };
+    const smoothingWindow = typeof args.flags['smooth'] === 'string' ? Number(args.flags['smooth']) : 1.0;
+    const detectConf = typeof args.flags['detect-conf'] === 'string' ? Number(args.flags['detect-conf']) : 0.3;
+    const sampleRate = typeof args.flags['sample-rate'] === 'string' ? Number(args.flags['sample-rate']) : 1;
+    const padding = typeof args.flags['padding'] === 'string' ? Number(args.flags['padding']) : 0.15;
+    // 1. Probe source dimensions
+    const info = await probeMediaCached(input);
+    const vstream = info.video[0];
+    if (!vstream) {
+        throw new ToolchainError('SMART_REF_NO_VIDEO', 'Input has no video stream');
+    }
+    const sourceWidth = vstream.width;
+    const sourceHeight = vstream.height;
+    io.stdout(`Source: ${sourceWidth}x${sourceHeight}, target aspect: ${aspectFlag}\n`);
+    io.stdout('Running vision detection...\n');
+    // 2. Run vision detect
+    const detectResultRaw = await runVisionWorker('detect.py', [input, '--sample-rate', String(sampleRate), '--conf', String(detectConf)], { timeoutMs: 300000 });
+    const detectResult = DetectResultSchema.parse(detectResultRaw.data);
+    io.stdout(`Detected objects across ${detectResult.frames.length} sample frames\n`);
+    // 3. Compute smart crop
+    const segments = computeSmartCrop(detectResult, {
+        targetAspect,
+        smoothingWindow,
+        confThreshold: detectConf,
+        padding,
+        sourceWidth,
+        sourceHeight,
+    });
+    if (segments.length === 0) {
+        throw new ToolchainError('SMART_REF_NO_CROP', 'Could not compute crop — no subjects detected above confidence threshold');
+    }
+    io.stdout(`Computed ${segments.length} crop segment(s):\n`);
+    for (const seg of segments) {
+        io.stdout(`  ${seg.startSec.toFixed(1)}s-${seg.endSec.toFixed(1)}s: crop=${seg.w}:${seg.h}:${seg.x}:${seg.y}\n`);
+    }
+    // 4. Apply crop — single segment is simple, multiple requires chaining
+    if (segments.length === 1) {
+        const seg = segments[0];
+        const spec = getPresetByName('smart_reframe');
+        const graph = applyPreset(spec, {
+            input: '0:v',
+            params: { crop_x: seg.x, crop_y: seg.y, crop_w: seg.w, crop_h: seg.h },
+        });
+        const compiled = compileFilterGraph(graph, spec.paramSchemas());
+        const result = await runFfmpeg({
+            input,
+            output,
+            filter: compiled,
+            encoderArgs: resolveEncoderArgs(spec),
+            dryRun,
+            onProgress: dryRun ? undefined : (p) => printProgress(p, io),
+        });
+        if (dryRun) {
+            io.stdout('\nDry run — would execute:\n');
+            io.stdout('  ' + result.command.join(' ') + '\n');
+        }
+        else {
+            io.stdout(`\nDone in ${result.durationMs}ms\n`);
+        }
+    }
+    else {
+        // Multiple segments — chain via intermediate temp files with concat
+        const tempDir = mkdtempSync(join(tmpdir(), 'toolchain-reframe-'));
+        const concatFile = join(tempDir, 'concat.txt');
+        let totalDuration = 0;
+        try {
+            const outputExt = output.includes('.') ? output.slice(output.lastIndexOf('.')) : '.mp4';
+            const stepFiles = [];
+            for (let i = 0; i < segments.length; i++) {
+                const seg = segments[i];
+                const stepOutput = join(tempDir, `seg-${i}${outputExt}`);
+                stepFiles.push(stepOutput);
+                // Trim + crop: use trim to extract the segment, then crop
+                const trimNode = {
+                    name: 'trim',
+                    inputs: ['0:v'],
+                    outputs: ['trimmed'],
+                    params: { start: seg.startSec, end: seg.endSec },
+                };
+                const cropNode = {
+                    name: 'crop',
+                    inputs: ['n0__trimmed'],
+                    outputs: ['out'],
+                    params: { w: seg.w, h: seg.h, x: seg.x, y: seg.y },
+                };
+                const trimGraph = {
+                    nodes: [trimNode, cropNode],
+                    outputs: [{ ref: 'n1__out', stream: 'video', label: 'out' }],
+                };
+                const compiled = compileFilterGraph(trimGraph, {});
+                const result = await runFfmpeg({
+                    input,
+                    output: stepOutput,
+                    filter: compiled,
+                    encoderArgs: ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'],
+                    dryRun,
+                    onProgress: dryRun ? undefined : (p) => printProgress(p, io),
+                });
+                totalDuration += result.durationMs;
+            }
+            if (!dryRun) {
+                // Write concat file
+                const { writeFileSync } = await import('node:fs');
+                const { execFileSync } = await import('node:child_process');
+                const concatLines = stepFiles.map(f => `file '${f.replace(/'/g, "'\\''")}'`);
+                writeFileSync(concatFile, concatLines.join('\n'), 'utf-8');
+                const ffmpegBin = (await import('../config.js')).resolveTools().ffmpeg;
+                // Concat segments via concat demuxer
+                const concatStart = Date.now();
+                execFileSync(ffmpegBin, [
+                    '-y', '-f', 'concat', '-safe', '0',
+                    '-i', concatFile,
+                    '-c', 'copy',
+                    output,
+                ], { stdio: ['ignore', 'pipe', 'pipe'] });
+                totalDuration += Date.now() - concatStart;
+            }
+            else {
+                io.stdout('\nDry run — would execute ' + segments.length + ' segments:\n');
+                for (let i = 0; i < segments.length; i++) {
+                    io.stdout(`  seg-${i}: trim=${segments[i].startSec}s-${segments[i].endSec}s, crop=${segments[i].w}:${segments[i].h}:${segments[i].x}:${segments[i].y}\n`);
+                }
+                io.stdout('  concat segments → output\n');
+            }
+        }
+        finally {
+            const { rmSync } = await import('node:fs');
+            rmSync(tempDir, { recursive: true, force: true });
+        }
+    }
+}
 // ── Agent Command (Phase 12) ──────────────────────────────
 async function cmdAgent(args, io) {
     const prompt = args.positional.join(' ');
@@ -433,8 +577,9 @@ Usage:
   toolchain vision detect <input> [--sample-rate N] [--conf N]
   toolchain vision style <input> --labels "cat,dog,..."
   toolchain vision ocr <input> [--sample-rate N] [--lang en,ch_sim]
-  toolchain highlights <audio-file> [--threshold N] [--transcribe JSON] [--detect JSON]
-  toolchain agent <prompt text>
+   toolchain highlights <audio-file> [--threshold N] [--transcribe JSON] [--detect JSON]
+   toolchain smart-reframe <input> --output out [--aspect 9:16] [--smooth N] [--detect-conf N] [--sample-rate N] [--padding N] [--dry-run]
+   toolchain agent <prompt text>
   toolchain realtime preset <name> [--param k=v ...] [--gpu <backend>]
   toolchain realtime obs-bridge [--port 9800] [--preset <name>]
   toolchain realtime list-devices
@@ -501,6 +646,10 @@ async function runMain(args, io) {
             }
             case 'highlights': {
                 await cmdHighlights(args, io);
+                return 0;
+            }
+            case 'smart-reframe': {
+                await cmdSmartReframe({ ...args, positional: args.positional }, io);
                 return 0;
             }
             case 'agent': {

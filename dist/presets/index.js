@@ -24,6 +24,7 @@ import { telephone } from './telephone.js';
 import { toGif } from './to-gif.js';
 import { xiaohongshu } from './xiaohongshu.js';
 import { wechatCompress } from './wechat-compress.js';
+import { smartReframe } from './smart-reframe.js';
 export const presets = [
     lofiDegrade, echo, underwater, adpcm,
     delogo, letterbox, colorGrade,
@@ -31,7 +32,7 @@ export const presets = [
     highpass, compressor, equalizer,
     tremolo, vibrato, upscale,
     reverb, pitchShift, telephone,
-    toGif, xiaohongshu, wechatCompress,
+    toGif, xiaohongshu, wechatCompress, smartReframe,
 ];
 export function getPresetByName(name) {
     return presets.find(p => p.name === name) ?? null;
